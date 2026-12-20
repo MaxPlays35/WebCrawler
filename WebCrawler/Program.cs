@@ -34,6 +34,7 @@ builder.Services.AddDbContextFactory<CrawlerMongoContext>(options =>
 builder.Services.AddSingleton<DocumentStatisticsService>();
 
 builder.Services.AddHealthChecks();
+builder.Services.AddHostedService<QueueRecoveryService>();
 builder.Services.AddHostedService<Bfm>();
 builder.Services.AddHostedService<Vedomosti>();
 builder.Services.AddOpenApi();

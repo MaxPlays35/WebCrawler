@@ -97,6 +97,7 @@ public sealed class QueueTests : IAsyncLifetime
         Assert.Equal(150, counts.Sum());
         Assert.Equal(150, await _db.Pages.CountAsync(p => p.InQueue && p.RecoverAt == null));
         Assert.Equal(150, await _db.Set<OutboxMessage>().CountAsync());
+        Assert.Equal(0, await _queue.RecoverAsync(default));
     }
 
     [DatabaseFact]
@@ -106,6 +107,26 @@ public sealed class QueueTests : IAsyncLifetime
         await _db.Database.ExecuteSqlRawAsync("""ALTER TABLE "OutboxMessage" ADD CHECK (false)""");
         await Assert.ThrowsAsync<DbUpdateException>(() => _queue.EnqueueAsync([Job("a")], default));
         Assert.Empty(await _db.Pages.ToListAsync());
+    }
+
+    [DatabaseFact]
+    public async Task RecoveryIsExclusiveAndBounded()
+    {
+        await _db.Database.MigrateAsync();
+        await _queue.EnqueueAsync([Job("a")], default);
+        var previous = (await _db.Pages.AsNoTracking().SingleAsync()).JobId;
+        for (var i = 1; i <= 3; i++)
+        {
+            await _db.Pages.ExecuteUpdateAsync(s => s.SetProperty(p => p.RecoverAt, DateTime.UnixEpoch));
+            var counts = await Task.WhenAll(_queue.RecoverAsync(default), _queue.RecoverAsync(default));
+            Assert.Equal(1, counts.Sum());
+            var page = await _db.Pages.AsNoTracking().SingleAsync();
+            Assert.Equal(i <= 2, page.InQueue);
+            Assert.Null(page.RecoverAt);
+            if (page.InQueue) Assert.NotEqual(previous, page.JobId);
+            previous = page.JobId;
+        }
+        Assert.Equal(3, await _db.Set<OutboxMessage>().CountAsync());
     }
 
     [DatabaseFact(mongo: true)]
@@ -124,6 +145,71 @@ public sealed class QueueTests : IAsyncLifetime
         Assert.Equal("old", (await archive.Find(FilterDefinition<BsonDocument>.Empty).SingleAsync())["RawHtml"].AsString);
         var ex = await Assert.ThrowsAsync<MongoWriteException>(() => pages.InsertOneAsync(new BsonDocument("Url", "a")));
         Assert.Equal(11000, ex.WriteError.Code);
+    }
+
+    [DatabaseFact(mongo: true)]
+    public async Task FaultBeforeWorkerDeadlineStillSchedulesRecovery()
+    {
+        await _db.Database.MigrateAsync();
+        // Reject the worker's first UPDATE on every attempt. Only the fault
+        // consumer can set an immediate deadline after the transport retries.
+        await _db.Database.ExecuteSqlRawAsync("""
+            ALTER TABLE "Pages" ADD CHECK ("RecoverAt" IS NULL OR "RecoverAt" <= now())
+            """);
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        var token = limit.Token;
+        await _host.StartAsync(token);
+        try
+        {
+            await _queue.EnqueueAsync([Job("a")], token);
+            while (!await _db.Pages.AnyAsync(p => p.RecoverAt != null, token))
+                await Task.Delay(200, token);
+            Assert.Equal(1, await _queue.RecoverAsync(token));
+            Assert.Equal(1, (await _db.Pages.SingleAsync(token)).RecoveryCount);
+        }
+        finally
+        {
+            await _host.StopAsync(TimeSpan.FromSeconds(10));
+        }
+    }
+
+    [DatabaseFact(mongo: true)]
+    public async Task RecoveryAfterMongoCommitDoesNotDuplicateArticle()
+    {
+        await _db.Database.MigrateAsync();
+        await MongoIndexes.EnsureAsync(_mongo!.GetDatabase(_name));
+        // Simulate a failure between the MongoDB write and the PostgreSQL commit.
+        await _db.Database.ExecuteSqlRawAsync("""
+            ALTER TABLE "Pages" ADD CHECK ("InQueue" OR "RecoveryCount" > 0)
+            """);
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(40));
+        var token = limit.Token;
+        await _host.StartAsync(token);
+        try
+        {
+            await _queue.EnqueueAsync([Job("a")], token);
+            var factory = _host.Services.GetRequiredService<IDbContextFactory<CrawlerMongoContext>>();
+            await using var db = factory.CreateDbContext();
+            while (!await db.ParsedPages.AnyAsync(token))
+                await Task.Delay(100, token);
+
+            var pending = await _db.Pages.AsNoTracking().SingleAsync(token);
+            Assert.True(pending.InQueue);
+            Assert.NotNull(pending.RecoverAt);
+            await _db.Pages.ExecuteUpdateAsync(s => s.SetProperty(p => p.RecoverAt, DateTime.UnixEpoch), token);
+            Assert.Equal(1, await _queue.RecoverAsync(token));
+            while (await _db.Pages.AnyAsync(p => p.InQueue, token))
+                await Task.Delay(100, token);
+
+            var completed = await _db.Pages.SingleAsync(token);
+            Assert.NotEqual(pending.JobId, completed.JobId);
+            Assert.Null(completed.RecoverAt);
+            Assert.Equal(completed.Id, (await db.ParsedPages.SingleAsync(token)).Id);
+        }
+        finally
+        {
+            await _host.StopAsync(TimeSpan.FromSeconds(10));
+        }
     }
 
     [DatabaseFact(mongo: true)]

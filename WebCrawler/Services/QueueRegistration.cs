@@ -24,6 +24,7 @@ public static class QueueRegistration
 
             options.AddConsumer<Worker>(cfg => cfg.ConcurrentMessageLimit = workerCount)
                 .Endpoint(endpoint => endpoint.Name = "tasks");
+            options.AddConsumer<JobFaultConsumer>().Endpoint(endpoint => endpoint.Name = "crawl-faults");
             options.AddSqlMessageScheduler();
             options.UsingPostgres((context, cfg) =>
             {

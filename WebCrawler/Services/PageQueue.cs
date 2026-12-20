@@ -8,6 +8,7 @@ namespace WebCrawler.Services;
 public sealed class PageQueue(IServiceScopeFactory scopes, ILogger<PageQueue> logger)
 {
     private const int BatchSize = 100;
+    private const int MaxRecoveries = 2;
     private static readonly Uri Destination = new("queue:tasks");
 
     public async Task<int> EnqueueAsync(IEnumerable<JobData> jobs, CancellationToken token)
@@ -60,5 +61,47 @@ public sealed class PageQueue(IServiceScopeFactory scopes, ILogger<PageQueue> lo
             count += inserted.Count;
         }
         return count;
+    }
+
+    public async Task<int> RecoverAsync(CancellationToken token)
+    {
+        await using var scope = scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<CrawlerPostgresContext>();
+        await using var transaction = await db.Database.BeginTransactionAsync(token);
+        var expired = await db.Pages.FromSql($"""
+            SELECT * FROM "Pages"
+            WHERE "InQueue" AND "RecoverAt" <= now()
+            ORDER BY "RecoverAt" LIMIT {BatchSize}
+            FOR UPDATE SKIP LOCKED
+            """).ToListAsync(token);
+
+        if (expired.Count > 0)
+        {
+            var sender = scope.ServiceProvider.GetRequiredService<ISendEndpointProvider>();
+            var endpoint = await sender.GetSendEndpoint(Destination);
+            foreach (var page in expired)
+            {
+                page.RecoverAt = null;
+                if (page.RecoveryCount >= MaxRecoveries)
+                {
+                    page.InQueue = false;
+                    logger.LogError("Recovery limit reached for page {PageId}, job {JobId}", page.Id, page.JobId);
+                    continue;
+                }
+
+                page.RecoveryCount++;
+                page.JobId = Guid.NewGuid();
+                await endpoint.Send(new JobData
+                {
+                    JobId = page.JobId,
+                    Source = page.Source,
+                    Url = page.Url,
+                    SitemapUrl = page.SitemapUrl
+                }, token);
+            }
+            await db.SaveChangesAsync(token);
+        }
+        await transaction.CommitAsync(token);
+        return expired.Count;
     }
 }

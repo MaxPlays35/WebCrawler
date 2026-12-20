@@ -4,7 +4,6 @@ using AngleSharp;
 using AngleSharp.Dom;
 using MassTransit;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using WebCrawler.Configs;
 using WebCrawler.Crawlers;
@@ -36,36 +35,24 @@ public class Worker : IConsumer<JobData>
 
     public async Task Consume(ConsumeContext<JobData> context)
     {
-        var url = context.Message.Url;
-        var source = context.Message.Source;
-        var sitemap = context.Message.SitemapUrl;
+        var token = context.CancellationToken;
+        var job = context.Message;
+        var url = job.Url;
+        var source = job.Source;
 
-        var item = await _postgresContext.Pages
-            .Where(page => page.Url == url).SingleAsync(context.CancellationToken);
-        await using var postgresTransaction =
-            await _postgresContext.Database.BeginTransactionAsync(context.CancellationToken);
-
-
-        if (item.CrawledAt is not null && item.CrawledAt > DateTime.UtcNow - TimeSpan.FromMilliseconds(source == "BFM"
-                ? _bmfOptions.Value.RefetchDelayMs
-                : _vedomostiOptions.Value.RefetchDelayMs))
+        // Start the recovery clock on delivery, not while waiting in a long queue.
+        // This commits independently so a failed handler or killed pod leaves a deadline.
+        var active = await _postgresContext.Pages
+            .Where(p => p.Url == url && p.InQueue && p.JobId == job.JobId)
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(p => p.RecoverAt, p => DateTime.UtcNow.AddMinutes(15)), token);
+        if (active == 0)
         {
-            _logger.LogInformation("Page {Url} is already in the crawled.", url);
-
-            item.InQueue = false;
-            await _postgresContext.SaveChangesAsync(context.CancellationToken);
-            await postgresTransaction.CommitAsync(context.CancellationToken);
-
+            _logger.LogInformation("Skipping inactive job {JobId} for {Url}", job.JobId, url);
             return;
         }
 
-        var page = await _browsingContext.OpenAsync(url, context.CancellationToken);
-
-        await using var mongoTransaction =
-            await _mongoContext.Database.BeginTransactionAsync(context.CancellationToken);
-
-        var entity =
-            await _mongoContext.ParsedPages.FirstOrDefaultAsync(x => x.Url == url, context.CancellationToken);
+        using var page = await _browsingContext.OpenAsync(url, token);
 
         var header = string.Empty;
         var about = string.Empty;
@@ -103,55 +90,44 @@ public class Worker : IConsumer<JobData>
             content = string.Join(" ", ps);
         }
 
+        // A redelivery or recovery may have won while the HTTP request was in flight.
+        // Serialize only the writes, keeping network fetches outside the SQL transaction.
+        await using var postgresTransaction = await _postgresContext.Database.BeginTransactionAsync(token);
+        var item = await _postgresContext.Pages
+            .FromSql($"""SELECT * FROM "Pages" WHERE "Url" = {url} FOR UPDATE""")
+            .SingleAsync(token);
+        if (!item.InQueue || item.JobId != job.JobId)
+            return;
+
+        var entity = await _mongoContext.ParsedPages.SingleOrDefaultAsync(x => x.Url == url, token);
+        var hash = Convert.ToHexString(SHA512.HashData(Encoding.UTF8.GetBytes(header + about + content)));
         if (entity == null)
         {
-            entity = new ParsedPage
-            {
-                Id = item.Id,
-                Url = url,
-                Source = source,
-                Header = header,
-                About = about,
-                Content = content,
-                ContentHash = Convert.ToHexString(
-                    SHA512.HashData(Encoding.UTF8.GetBytes(header + about + content))),
-                RawHtml = page.ToHtml(),
-                CrawledAt = DateTimeOffset.UtcNow.ToUnixTimeSeconds()
-            };
-
-            await _mongoContext.ParsedPages.AddAsync(entity, context.CancellationToken);
+            entity = new ParsedPage { Id = item.Id, Url = url, Source = source };
+            _mongoContext.ParsedPages.Add(entity);
         }
-        else
+
+        if (hash != entity.ContentHash)
         {
-            var hash = Convert.ToHexString(SHA512.HashData(
-                Encoding.UTF8.GetBytes(header + about + content)));
-
-            if (hash != entity.ContentHash)
-            {
-                entity.Header = header;
-                entity.About = about;
-                entity.Content = content;
-                entity.ContentHash = hash;
-                entity.RawHtml = page.ToHtml();
-                entity.CrawledAt = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-
-                _mongoContext.ParsedPages.Update(entity);
-            }
+            entity.Header = header;
+            entity.About = about;
+            entity.Content = content;
+            entity.ContentHash = hash;
+            entity.RawHtml = page.ToHtml();
+            entity.CrawledAt = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            await _mongoContext.SaveChangesAsync(token);
         }
 
         item.InQueue = false;
+        item.RecoverAt = null;
         item.CrawledAt = DateTime.UtcNow;
-
-        await _mongoContext.SaveChangesAsync(context.CancellationToken);
-        await mongoTransaction.CommitAsync(context.CancellationToken);
-
-        await _postgresContext.SaveChangesAsync(context.CancellationToken);
-        await postgresTransaction.CommitAsync(context.CancellationToken);
+        await _postgresContext.SaveChangesAsync(token);
+        await postgresTransaction.CommitAsync(token);
 
         var delay = TimeSpan.FromMilliseconds(source == "BFM"
             ? _bmfOptions.Value.CrawlingDelayMs
             : _vedomostiOptions.Value.CrawlingDelayMs);
 
-        await Task.Delay(delay, context.CancellationToken);
+        await Task.Delay(delay, token);
     }
 }
