@@ -4,13 +4,18 @@ public static class UrlNormalizer
 {
     public static string Normalize(string url)
     {
+        if (!TryNormalize(url, out var normalized))
+            throw new ArgumentException("Expected an absolute HTTP or HTTPS URL.", nameof(url));
+        return normalized;
+    }
+
+    public static bool TryNormalize(string url, out string normalized)
+    {
+        normalized = string.Empty;
         if (!Uri.TryCreate(url.Trim(), UriKind.Absolute, out var uri) ||
             (uri.Scheme != Uri.UriSchemeHttp &&
              uri.Scheme != Uri.UriSchemeHttps))
-        {
-            throw new ArgumentException(
-                "Expected an absolute HTTP or HTTPS URL.", nameof(url));
-        }
+            return false;
 
         var builder = new UriBuilder(uri)
         {
@@ -19,6 +24,7 @@ public static class UrlNormalizer
             Port = uri.IsDefaultPort ? -1 : uri.Port
         };
 
-        return builder.Uri.AbsoluteUri;
+        normalized = builder.Uri.AbsoluteUri;
+        return true;
     }
 }

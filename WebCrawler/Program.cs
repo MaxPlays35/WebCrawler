@@ -31,7 +31,7 @@ var mongoClient = new MongoClient(configuration.GetConnectionString("mongo")
                                   ?? throw new InvalidOperationException("Missing mongo connection string."));
 builder.Services.AddSingleton<IMongoClient>(mongoClient);
 builder.Services.AddDbContextFactory<CrawlerMongoContext>(options =>
-    options.UseMongoDB(configuration.GetConnectionString("mongo"), "crawler"));
+    options.UseMongoDB(mongoClient, "crawler"));
 
 builder.Services.AddSingleton<DocumentStatisticsService>();
 
@@ -78,6 +78,7 @@ if (args.Contains("--migrate"))
     await using var scope = app.Services.CreateAsyncScope();
     var db = scope.ServiceProvider.GetRequiredService<CrawlerPostgresContext>();
     await db.Database.MigrateAsync();
+    await MongoIndexes.EnsureAsync(mongoClient.GetDatabase("crawler"));
     return;
 }
 
