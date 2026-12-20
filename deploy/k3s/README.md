@@ -11,9 +11,24 @@ Included infrastructure:
 
 - PostgreSQL 18: application tables and durable queue, 10 GiB PVC.
 - MongoDB 8.0: authenticated single-member `rs0` replica set, 20 GiB PVC.
-  A replica set is required by the consumer's MongoDB transactions.
+  Archiving duplicate documents during migration requires MongoDB transactions.
 - mongo-express: MongoDB viewer with generated HTTP basic-auth credentials.
-- EF migration Job, run before workers on every deployment.
+- Migration Job for the PostgreSQL schema and the MongoDB URL index.
+
+## Upgrading to the transactional queue
+
+Build and pass the new image explicitly. Images built before this change
+do not contain the migration. On the first upgrade, back up both databases
+and stop the old crawlers before running `deploy.sh` with the new image. This
+prevents legacy producers from writing while the migration reconciles URLs.
+The migration needs access to both databases.
+
+For each exact stored URL, the migration keeps the most recent crawl in each
+store. Older rows move to PostgreSQL `"PageDuplicates"`, and older documents
+move to MongoDB `ParsedPageDuplicates` with the original IDs and HTML. The
+MongoDB archive moves use individual transactions. If index creation fails,
+fix the cause and rerun `--migrate`. Rolling back EF alone does not undo the
+MongoDB changes.
 
 ## GitHub Actions image build
 
@@ -120,11 +135,23 @@ require additional tolerations in workers.yaml. Nodes need sufficient resources
 and access to the image registry. CI publishes AMD64-only images; these require
 AMD64 nodes.
 
-Every pod discovers URLs and consumes from the shared queue. URL discovery is
-not coordinated across nodes, so concurrent existence checks can result in
-duplicate page records and queued tasks. Increase `WorkerCount` in workers.yaml for more
-consumer concurrency per pod. The script removes previous application Deployments
-when upgrading. Databases and the viewer remain shared single instances.
+Every pod still fetches the same sitemaps. In batches of up to 100 URLs,
+PostgreSQL inserts new pages and their MassTransit outbox messages in a single
+transaction. Only the producer that inserts a URL queues its initial job.
+Increase `WorkerCount` in workers.yaml for more consumer concurrency per pod.
+The script removes previous application Deployments when upgrading. Databases
+and the viewer remain shared single instances.
+
+The worker starts a 15-minute recovery deadline on delivery. A backlog can
+wait in the durable queue without expiring. Legacy queued rows receive a
+24-hour grace period at migration. The `crawl-faults` consumer also marks jobs
+that failed before the worker could set a deadline. Once a minute each pod
+checks up to 100 expired jobs, skipping rows locked by other pods. Recovery
+assigns a new job ID so late deliveries cannot overwrite the result.
+After two recoveries and the normal transport retries, the page leaves the
+queue. Inspect terminal failures in PostgreSQL with
+`SELECT "Id", "Url", "JobId" FROM "Pages" WHERE NOT "InQueue" AND "RecoveryCount" >= 2 AND "CrawledAt" IS NULL;`
+and consult the worker logs and the `tasks_error` queue.
 
 Each crawler pod requests 0.5 CPU core and 1 GiB RAM, with limits of 2 CPU cores
 and 4 GiB RAM. These are starting allocations for a heavier workload, not measured
