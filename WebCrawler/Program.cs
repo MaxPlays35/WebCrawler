@@ -1,5 +1,4 @@
 using AngleSharp;
-using MassTransit;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using MongoDB.Driver;
@@ -9,7 +8,6 @@ using WebCrawler.Crawlers;
 using WebCrawler.Data;
 using WebCrawler.Endpoints;
 using WebCrawler.Services;
-using WebCrawler.Workers;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -20,13 +18,13 @@ var config = Configuration.Default.WithDefaultLoader().WithXml();
 builder.Services.Configure<BFMConfig>(configuration.GetRequiredSection("BFM"));
 builder.Services.Configure<VedomostiConfig>(configuration.GetRequiredSection("Vedomosti"));
 
-builder.Services.AddSingleton(BrowsingContext.New(config));
+builder.Services.AddTransient<IBrowsingContext>(_ => BrowsingContext.New(config));
 
 builder.Services.AddLogging();
-builder.Services.AddDbContextFactory<CrawlerPostgresContext>(options =>
-    options.UseNpgsql(
-        configuration.GetConnectionString("postgres")
-    ));
+builder.Services.AddCrawlerQueue(
+    configuration.GetConnectionString("postgres")
+        ?? throw new InvalidOperationException("Missing postgres connection string."),
+    configuration.GetValue<int>("WorkerCount", 5));
 var mongoClient = new MongoClient(configuration.GetConnectionString("mongo")
                                   ?? throw new InvalidOperationException("Missing mongo connection string."));
 builder.Services.AddSingleton<IMongoClient>(mongoClient);
@@ -35,40 +33,9 @@ builder.Services.AddDbContextFactory<CrawlerMongoContext>(options =>
 
 builder.Services.AddSingleton<DocumentStatisticsService>();
 
-builder.Services.AddOptions<SqlTransportOptions>().Configure(options =>
-{
-    options.ConnectionString = configuration.GetConnectionString("postgres");
-});
-
-builder.Services.AddHttpClient();
-
-builder.Services.AddPostgresMigrationHostedService();
-
-builder.Services.AddMassTransit(options =>
-{
-    options.AddConsumer<Worker>(cfg =>
-    {
-        cfg.ConcurrentMessageLimit = configuration.GetValue<int>("WorkerCount", 5);
-    }).Endpoint(endpoint => endpoint.Name = "tasks");
-
-    options.AddSqlMessageScheduler();
-
-    options.UsingPostgres((context, cfg) =>
-    {
-        cfg.UseSqlMessageScheduler();
-        
-        cfg.UseMessageRetry(r => r.Exponential(3, TimeSpan.FromSeconds(1), 
-            TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(1)));
-
-        cfg.ConfigureEndpoints(context);
-    });
-});
-
-builder.Services.Configure<MassTransitHostOptions>(options => options.WaitUntilStarted = true);
 builder.Services.AddHealthChecks();
 builder.Services.AddHostedService<Bfm>();
 builder.Services.AddHostedService<Vedomosti>();
-// builder.Services.AddHostedService<Refetcher>();
 builder.Services.AddOpenApi();
 
 await using var app = builder.Build();
