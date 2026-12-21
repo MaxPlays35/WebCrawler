@@ -101,6 +101,24 @@ public sealed class QueueTests : IAsyncLifetime
     }
 
     [DatabaseFact]
+    public async Task StreamingDiscoveryCommitsEachBatchBeforeReadingMore()
+    {
+        await _db.Database.MigrateAsync();
+        Assert.Equal(101, await _queue.EnqueueAsync(Jobs(), default));
+        Assert.Equal(101, await _db.Set<OutboxMessage>().CountAsync());
+
+        async IAsyncEnumerable<JobData> Jobs()
+        {
+            for (var i = 1; i <= 100; i++)
+                yield return Job(i.ToString());
+
+            Assert.Equal(100, await _db.Pages.CountAsync());
+            Assert.Equal(100, await _db.Set<OutboxMessage>().CountAsync());
+            yield return Job("101");
+        }
+    }
+
+    [DatabaseFact]
     public async Task OutboxFailureRollsBackNewPages()
     {
         await _db.Database.MigrateAsync();

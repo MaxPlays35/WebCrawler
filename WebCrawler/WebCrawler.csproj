@@ -9,7 +9,6 @@
 
     <ItemGroup>
       <PackageReference Include="AngleSharp" Version="1.8.2" />
-      <PackageReference Include="AngleSharp.Xml" Version="1.2.0" />
       <PackageReference Include="MassTransit" Version="8.5.10" />
       <PackageReference Include="MassTransit.SqlTransport.PostgreSQL" Version="8.5.10" />
       <PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="10.0.12" />

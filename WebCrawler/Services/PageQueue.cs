@@ -11,10 +11,13 @@ public sealed class PageQueue(IServiceScopeFactory scopes, ILogger<PageQueue> lo
     private const int MaxRecoveries = 2;
     private static readonly Uri Destination = new("queue:tasks");
 
-    public async Task<int> EnqueueAsync(IEnumerable<JobData> jobs, CancellationToken token)
+    public Task<int> EnqueueAsync(IEnumerable<JobData> jobs, CancellationToken token) =>
+        EnqueueAsync(jobs.ToAsyncEnumerable(), token);
+
+    public async Task<int> EnqueueAsync(IAsyncEnumerable<JobData> jobs, CancellationToken token)
     {
         var count = 0;
-        foreach (var batch in jobs.Chunk(BatchSize))
+        await foreach (var batch in jobs.Chunk(BatchSize).WithCancellation(token))
         {
             var pending = new Dictionary<string, JobData>(StringComparer.Ordinal);
             foreach (var job in batch)

@@ -1,3 +1,4 @@
+using System.Net;
 using AngleSharp;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
@@ -13,12 +14,18 @@ var builder = WebApplication.CreateBuilder(args);
 
 // Keep the default provider order so Kubernetes environment variables override JSON.
 var configuration = builder.Configuration;
-var config = Configuration.Default.WithDefaultLoader().WithXml();
+var config = Configuration.Default.WithDefaultLoader();
 
 builder.Services.Configure<BFMConfig>(configuration.GetRequiredSection("BFM"));
 builder.Services.Configure<VedomostiConfig>(configuration.GetRequiredSection("Vedomosti"));
 
 builder.Services.AddTransient<IBrowsingContext>(_ => BrowsingContext.New(config));
+builder.Services.AddHttpClient<SitemapReader>()
+    .UseSocketsHttpHandler((handler, _) =>
+    {
+        handler.AutomaticDecompression = DecompressionMethods.All;
+        handler.PooledConnectionLifetime = TimeSpan.FromMinutes(5);
+    });
 
 builder.Services.AddLogging();
 builder.Services.AddCrawlerQueue(
