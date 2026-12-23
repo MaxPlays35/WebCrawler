@@ -18,6 +18,7 @@ var config = Configuration.Default.WithDefaultLoader();
 
 builder.Services.Configure<BFMConfig>(configuration.GetRequiredSection("BFM"));
 builder.Services.Configure<VedomostiConfig>(configuration.GetRequiredSection("Vedomosti"));
+builder.Services.Configure<KommersantConfig>(configuration.GetRequiredSection(KommersantConfig.Source));
 
 builder.Services.AddTransient<IBrowsingContext>(_ => BrowsingContext.New(config));
 builder.Services.AddHttpClient<SitemapReader>()

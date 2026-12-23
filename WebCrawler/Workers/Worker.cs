@@ -20,10 +20,11 @@ public class Worker : IConsumer<JobData>
     private readonly CrawlerMongoContext _mongoContext;
     private readonly CrawlerPostgresContext _postgresContext;
     private readonly IOptions<VedomostiConfig> _vedomostiOptions;
+    private readonly IOptions<KommersantConfig> _kommersantOptions;
 
     public Worker(CrawlerPostgresContext postgresContext, CrawlerMongoContext mongoContext,
         IBrowsingContext browsingContext, ILogger<Worker> logger, IOptions<BFMConfig> bmfOptions,
-        IOptions<VedomostiConfig> vedomostiOptions)
+        IOptions<VedomostiConfig> vedomostiOptions, IOptions<KommersantConfig> kommersantOptions)
     {
         _postgresContext = postgresContext;
         _mongoContext = mongoContext;
@@ -31,6 +32,7 @@ public class Worker : IConsumer<JobData>
         _logger = logger;
         _bmfOptions = bmfOptions;
         _vedomostiOptions = vedomostiOptions;
+        _kommersantOptions = kommersantOptions;
     }
 
     public async Task Consume(ConsumeContext<JobData> context)
@@ -89,6 +91,10 @@ public class Worker : IConsumer<JobData>
 
             content = string.Join(" ", ps);
         }
+        else if (source == KommersantConfig.Source)
+        {
+            (header, about, content) = KommersantArticleParser.Parse(page);
+        }
 
         // A redelivery or recovery may have won while the HTTP request was in flight.
         // Serialize only the writes, keeping network fetches outside the SQL transaction.
@@ -124,9 +130,12 @@ public class Worker : IConsumer<JobData>
         await _postgresContext.SaveChangesAsync(token);
         await postgresTransaction.CommitAsync(token);
 
-        var delay = TimeSpan.FromMilliseconds(source == "BFM"
-            ? _bmfOptions.Value.CrawlingDelayMs
-            : _vedomostiOptions.Value.CrawlingDelayMs);
+        var delay = TimeSpan.FromMilliseconds(source switch
+        {
+            "BFM" => _bmfOptions.Value.CrawlingDelayMs,
+            KommersantConfig.Source => _kommersantOptions.Value.CrawlingDelayMs,
+            _ => _vedomostiOptions.Value.CrawlingDelayMs
+        });
 
         await Task.Delay(delay, token);
     }

@@ -26,6 +26,7 @@ spec:
             - secretRef: {name: crawler-connections}
           env:
             - {name: WorkerCount, value: '1'}
+            - {name: Kommersant__CrawlingDelayMs, value: '1000'}
           ports:
             - {containerPort: 8080}
           startupProbe:
