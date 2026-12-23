@@ -45,6 +45,7 @@ builder.Services.AddHealthChecks();
 builder.Services.AddHostedService<QueueRecoveryService>();
 builder.Services.AddHostedService<Bfm>();
 builder.Services.AddHostedService<Vedomosti>();
+builder.Services.AddHostedService<Kommersant>();
 builder.Services.AddOpenApi();
 
 await using var app = builder.Build();
