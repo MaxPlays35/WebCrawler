@@ -19,8 +19,6 @@ var config = Configuration.Default.WithDefaultLoader();
 builder.Services.Configure<BFMConfig>(configuration.GetRequiredSection("BFM"));
 builder.Services.Configure<VedomostiConfig>(configuration.GetRequiredSection("Vedomosti"));
 builder.Services.Configure<KommersantConfig>(configuration.GetRequiredSection(KommersantConfig.Source));
-foreach (var source in new[] { MaritimeNewsConfig.Korabel, MaritimeNewsConfig.PortNews })
-    builder.Services.Configure<MaritimeNewsConfig>(source, configuration.GetRequiredSection(source));
 
 builder.Services.AddTransient<IBrowsingContext>(_ => BrowsingContext.New(config));
 builder.Services.AddHttpClient<SitemapReader>()
@@ -48,6 +46,12 @@ builder.Services.AddHostedService<QueueRecoveryService>();
 builder.Services.AddHostedService<Bfm>();
 builder.Services.AddHostedService<Vedomosti>();
 builder.Services.AddHostedService<Kommersant>();
+foreach (var source in new[] { MaritimeNewsSource.Korabel, MaritimeNewsSource.PortNews })
+{
+    builder.Services.Configure<MaritimeNewsConfig>(source.Name, configuration.GetRequiredSection(source.Name));
+    builder.Services.AddSingleton<IHostedService>(services =>
+        ActivatorUtilities.CreateInstance<MaritimeNewsCrawler>(services, source));
+}
 builder.Services.AddOpenApi();
 
 await using var app = builder.Build();
