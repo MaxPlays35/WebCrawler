@@ -21,10 +21,12 @@ public class Worker : IConsumer<JobData>
     private readonly CrawlerPostgresContext _postgresContext;
     private readonly IOptions<VedomostiConfig> _vedomostiOptions;
     private readonly IOptions<KommersantConfig> _kommersantOptions;
+    private readonly IOptionsMonitor<MaritimeNewsConfig> _maritimeOptions;
 
     public Worker(CrawlerPostgresContext postgresContext, CrawlerMongoContext mongoContext,
         IBrowsingContext browsingContext, ILogger<Worker> logger, IOptions<BFMConfig> bmfOptions,
-        IOptions<VedomostiConfig> vedomostiOptions, IOptions<KommersantConfig> kommersantOptions)
+        IOptions<VedomostiConfig> vedomostiOptions, IOptions<KommersantConfig> kommersantOptions,
+        IOptionsMonitor<MaritimeNewsConfig> maritimeOptions)
     {
         _postgresContext = postgresContext;
         _mongoContext = mongoContext;
@@ -33,6 +35,7 @@ public class Worker : IConsumer<JobData>
         _bmfOptions = bmfOptions;
         _vedomostiOptions = vedomostiOptions;
         _kommersantOptions = kommersantOptions;
+        _maritimeOptions = maritimeOptions;
     }
 
     public async Task Consume(ConsumeContext<JobData> context)
@@ -95,6 +98,10 @@ public class Worker : IConsumer<JobData>
         {
             (header, about, content) = KommersantArticleParser.Parse(page);
         }
+        else if (source is MaritimeNewsConfig.Korabel or MaritimeNewsConfig.PortNews)
+        {
+            (header, about, content) = MaritimeArticleParser.Parse(page);
+        }
 
         // A redelivery or recovery may have won while the HTTP request was in flight.
         // Serialize only the writes, keeping network fetches outside the SQL transaction.
@@ -134,6 +141,7 @@ public class Worker : IConsumer<JobData>
         {
             "BFM" => _bmfOptions.Value.CrawlingDelayMs,
             KommersantConfig.Source => _kommersantOptions.Value.CrawlingDelayMs,
+            MaritimeNewsConfig.Korabel or MaritimeNewsConfig.PortNews => _maritimeOptions.Get(source).CrawlingDelayMs,
             _ => _vedomostiOptions.Value.CrawlingDelayMs
         });
 
